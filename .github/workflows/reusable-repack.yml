@@ -17,12 +17,6 @@ concurrency:
   group: rust-release-${{ inputs.version }}
   cancel-in-progress: false
 
-permissions:
-  contents: write
-  attestations: write
-  artifact-metadata: write
-  id-token: write
-
 defaults:
   run:
     shell: bash
@@ -32,6 +26,8 @@ jobs:
     name: Prepare Rust ${{ inputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write
     outputs:
       release_id: ${{ steps.release.outputs.release_id }}
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -101,6 +97,8 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     timeout-minutes: 360
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       max-parallel: ${{ inputs.max_parallel }}
@@ -150,6 +148,11 @@ jobs:
       - repack
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: write
+      attestations: write
+      artifact-metadata: write
+      id-token: write
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
