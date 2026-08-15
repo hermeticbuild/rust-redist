@@ -1,0 +1,85 @@
+name: repack-rust-nightly
+
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  detect:
+    name: Check the latest stable Rust release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.latest.outputs.version }}
+      published: ${{ steps.existing.outputs.published }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve the latest stable upstream Rust release
+        id: latest
+        run: |
+          set -euo pipefail
+          version="$(python3 tools/latest-rust-version.py)"
+          if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a stable Rust release version" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check published redistribution releases
+        id: existing
+        env:
+          RUST_VERSION: ${{ steps.latest.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          endpoint = f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100"
+          result = subprocess.run(
+              [
+                  "gh",
+                  "api",
+                  endpoint,
+                  "--paginate",
+                  "--jq",
+                  ".[] | select(.draft == false) | .tag_name",
+              ],
+              check=True,
+              text=True,
+              stdout=subprocess.PIPE,
+          )
+          published = os.environ["RUST_VERSION"] in result.stdout.splitlines()
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"published={json.dumps(published)}\n")
+          print(
+              f"Rust {os.environ['RUST_VERSION']} redistribution "
+              + ("is already published" if published else "has not been published")
+          )
+          PYTHON
+
+  repack:
+    name: Redistribute Rust ${{ needs.detect.outputs.version }}
+    needs: detect
+    if: ${{ needs.detect.outputs.published == 'false' }}
+    uses: ./.github/workflows/reusable-repack.yml
+    permissions:
+      contents: write
+      attestations: write
+      artifact-metadata: write
+      id-token: write
+    with:
+      version: ${{ needs.detect.outputs.version }}
+      max_parallel: 4

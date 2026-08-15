@@ -1,0 +1,145 @@
+name: repack-rust-backfill
+
+on:
+  workflow_dispatch:
+    inputs:
+      min_version:
+        description: Oldest signed Rust v2-manifest release to include
+        required: true
+        default: 1.8.0
+        type: string
+      max_versions:
+        description: Maximum releases to select, from 1 through 256
+        required: true
+        default: 128
+        type: number
+      max_parallel:
+        description: Maximum Rust releases repacked concurrently
+        required: true
+        default: 2
+        type: number
+      component_parallel:
+        description: Maximum concurrent archive groups per Rust release
+        required: true
+        default: 4
+        type: number
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  discover:
+    name: Discover unpublished stable Rust releases
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      versions: ${{ steps.discover.outputs.versions }}
+      count: ${{ steps.discover.outputs.count }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MIN_VERSION: ${{ inputs.min_version }}
+      MAX_VERSIONS: ${{ inputs.max_versions }}
+      VERSION_PARALLEL: ${{ inputs.max_parallel }}
+      COMPONENT_PARALLEL: ${{ inputs.component_parallel }}
+    steps:
+      - name: Find numeric Rust release tags in reverse semantic-version order
+        id: discover
+        run: |
+          set -euo pipefail
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+
+          version_pattern = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
+
+          def parse_version(value):
+              if version_pattern.fullmatch(value) is None:
+                  raise SystemExit(f"expected a numeric stable Rust version, got {value!r}")
+              return tuple(int(component) for component in value.split("."))
+
+          minimum = parse_version(os.environ["MIN_VERSION"])
+          max_versions = int(os.environ["MAX_VERSIONS"])
+          version_parallel = int(os.environ["VERSION_PARALLEL"])
+          component_parallel = int(os.environ["COMPONENT_PARALLEL"])
+          if not 1 <= max_versions <= 256:
+              raise SystemExit("max_versions must be between 1 and 256")
+          if not 1 <= version_parallel <= 4:
+              raise SystemExit("max_parallel must be between 1 and 4")
+          if not 1 <= component_parallel <= 16:
+              raise SystemExit("component_parallel must be between 1 and 16")
+          if version_parallel * component_parallel > 16:
+              raise SystemExit("max_parallel multiplied by component_parallel cannot exceed 16")
+
+          def github_values(endpoint, query):
+              result = subprocess.run(
+                  ["gh", "api", endpoint, "--paginate", "--jq", query],
+                  check=True,
+                  text=True,
+                  stdout=subprocess.PIPE,
+              )
+              return result.stdout.splitlines()
+
+          upstream_tags = set(
+              github_values(
+                  "repos/rust-lang/rust/releases?per_page=100",
+                  ".[] | select(.draft == false and .prerelease == false) | .tag_name",
+              )
+          )
+          upstream_tags.update(
+              github_values("repos/rust-lang/rust/tags?per_page=100", ".[].name")
+          )
+          published_tags = set(
+              github_values(
+                  f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100",
+                  ".[] | select(.draft == false) | .tag_name",
+              )
+          )
+
+          versions = sorted(
+              (
+                  tag
+                  for tag in upstream_tags
+                  if version_pattern.fullmatch(tag) is not None
+                  and parse_version(tag) >= minimum
+                  and tag not in published_tags
+              ),
+              key=parse_version,
+              reverse=True,
+          )[:max_versions]
+          matrix = [{"version": version} for version in versions]
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+              output.write(f"versions={json.dumps(matrix, separators=(',', ':'))}\n")
+              output.write(f"count={len(versions)}\n")
+          if versions:
+              print(
+                  f"Selected {len(versions)} Rust releases, newest first: "
+                  + ", ".join(versions)
+              )
+          else:
+              print("Every selected stable Rust release is already published")
+          PYTHON
+
+  repack:
+    name: Redistribute Rust ${{ matrix.version }}
+    needs: discover
+    if: ${{ needs.discover.outputs.count != '0' }}
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.max_parallel }}
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.versions) }}
+    uses: ./.github/workflows/reusable-repack.yml
+    permissions:
+      contents: write
+      attestations: write
+      artifact-metadata: write
+      id-token: write
+    with:
+      version: ${{ matrix.version }}
+      max_parallel: ${{ inputs.component_parallel }}

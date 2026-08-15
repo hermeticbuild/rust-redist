@@ -1,0 +1,347 @@
+name: repack-rust-reusable
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Stable Rust version to redistribute
+        required: true
+        type: string
+      max_parallel:
+        description: Maximum concurrent archive groups
+        required: false
+        default: 4
+        type: number
+
+concurrency:
+  group: rust-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  attestations: write
+  artifact-metadata: write
+  id-token: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    name: Prepare Rust ${{ inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      release_id: ${{ steps.release.outputs.release_id }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUST_VERSION: ${{ inputs.version }}
+      MAX_PARALLEL: ${{ inputs.max_parallel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate version and worker count
+        run: |
+          set -euo pipefail
+          if [[ ! "${RUST_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a stable Rust version such as 1.97.1" >&2
+            exit 1
+          fi
+          if [[ ! "${MAX_PARALLEL}" =~ ^[0-9]+$ ]] ||
+            (( MAX_PARALLEL < 1 || MAX_PARALLEL > 16 )); then
+            echo "max_parallel must be between 1 and 16" >&2
+            exit 1
+          fi
+
+      - name: Verify signed upstream manifest and prepare archive groups
+        id: plan
+        run: |
+          set -euo pipefail
+          python3 tools/rust_redist.py plan \
+            --version "${RUST_VERSION}" \
+            --output release-plan.json \
+            --manifest-dir manifests \
+            --repository "${GITHUB_REPOSITORY}"
+
+          matrix="$(python3 tools/rust_redist.py matrix --plan release-plan.json)"
+          python3 -c 'import json,sys; matrix=json.loads(sys.argv[1]); groups=matrix.get("include"); assert isinstance(groups,list) and 0 < len(groups) <= 256, "expected between 1 and 256 archive groups"' "${matrix}"
+          printf 'matrix=%s\n' "${matrix}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create or resume draft release
+        id: release
+        run: |
+          set -euo pipefail
+          release_id="$(python3 tools/github_release.py create \
+            --repository "${GITHUB_REPOSITORY}" \
+            --tag "${RUST_VERSION}" \
+            --target "${GITHUB_SHA}")"
+          if [[ ! "${release_id}" =~ ^[0-9]+$ ]]; then
+            echo "Expected a numeric draft release ID" >&2
+            exit 1
+          fi
+          printf 'release_id=%s\n' "${release_id}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload release plan and signed upstream manifest
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          python3 tools/github_release.py upload \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}" \
+            release-plan.json \
+            "manifests/channel-rust-${RUST_VERSION}.upstream.toml" \
+            "manifests/channel-rust-${RUST_VERSION}.upstream.toml.asc" \
+            "manifests/channel-rust-${RUST_VERSION}.upstream.toml.sha256"
+
+  repack:
+    name: Repack ${{ matrix.group }}
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.max_parallel }}
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      ARCHIVE_GROUP: ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download verified release plan from draft release
+        run: |
+          set -euo pipefail
+          python3 tools/github_release.py download \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}" \
+            --name release-plan.json \
+            --output release-plan.json
+
+      - name: Recompress archives with maximum Zstandard compression
+        run: |
+          set -euo pipefail
+          python3 tools/rust_redist.py repack \
+            --plan release-plan.json \
+            --group "${ARCHIVE_GROUP}" \
+            --output-dir out
+
+      - name: Upload compressed archives and checksums to draft release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(out/*.tar.zst out/*.tar.zst.sha256 "out/manifest-${ARCHIVE_GROUP}.json")
+          if (( ${#files[@]} < 3 )); then
+            echo "Archive group ${ARCHIVE_GROUP} produced no archive" >&2
+            exit 1
+          fi
+          python3 tools/github_release.py upload \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}" \
+            "${files[@]}"
+
+  publish:
+    name: Publish Rust ${{ inputs.version }}
+    needs:
+      - prepare
+      - repack
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      RUST_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download plan, signed upstream manifest, and group manifests
+        run: |
+          set -euo pipefail
+          mkdir -p work fragments
+          python3 tools/github_release.py download \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}" \
+            --name release-plan.json \
+            --output work/release-plan.json
+
+          for suffix in '' .asc .sha256; do
+            filename="channel-rust-${RUST_VERSION}.upstream.toml${suffix}"
+            python3 tools/github_release.py download \
+              --repository "${GITHUB_REPOSITORY}" \
+              --release-id "${RELEASE_ID}" \
+              --name "${filename}" \
+              --output "work/${filename}"
+          done
+
+          while IFS= read -r group; do
+            filename="manifest-${group}.json"
+            python3 tools/github_release.py download \
+              --repository "${GITHUB_REPOSITORY}" \
+              --release-id "${RELEASE_ID}" \
+              --name "${filename}" \
+              --output "fragments/${filename}"
+          done < <(python3 -c 'import json,sys; print("\n".join(group["group"] for group in json.load(open(sys.argv[1]))["groups"]))' work/release-plan.json)
+
+          (cd work && sha256sum -c "channel-rust-${RUST_VERSION}.upstream.toml.sha256")
+
+      - name: Generate redistribution manifest, checksums, and Rust channel
+        run: |
+          set -euo pipefail
+          python3 tools/rust_redist.py finalize \
+            --plan work/release-plan.json \
+            --fragments-dir fragments \
+            --output-dir out \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-tag "${RUST_VERSION}"
+
+      - name: Attest redistributed archives and release manifests
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: out/SHA256SUMS
+
+      - name: Upload release manifests and checksum attestation
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          cp "${ATTESTATION_BUNDLE}" out/SHA256SUMS.attestation.jsonl
+          python3 tools/github_release.py upload \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}" \
+            out/manifest.json \
+            out/manifest.json.sha256 \
+            out/SHA256SUMS \
+            out/SHA256SUMS.attestation.jsonl \
+            "out/channel-rust-${RUST_VERSION}.toml" \
+            "out/channel-rust-${RUST_VERSION}.toml.sha256"
+
+      - name: Remove temporary plan and group manifests
+        run: |
+          set -euo pipefail
+          mapfile -t temporary_assets < <(python3 -c 'import json,sys; plan=json.load(open(sys.argv[1])); print("release-plan.json"); print("\n".join("manifest-" + group["group"] + ".json" for group in plan["groups"]))' work/release-plan.json)
+          python3 tools/github_release.py delete \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}" \
+            "${temporary_assets[@]}"
+
+      - name: Validate every release asset and compressed archive digest
+        run: |
+          set -euo pipefail
+          python3 tools/github_release.py list \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}" \
+            --output work/release-assets.json
+
+          python3 - work/release-plan.json work/release-assets.json <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import sys
+
+          plan_path = Path(sys.argv[1])
+          plan = json.loads(plan_path.read_text(encoding="utf-8"))
+          assets = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+          release_manifest = json.loads(Path("out/manifest.json").read_text(encoding="utf-8"))
+          version = os.environ["RUST_VERSION"]
+
+          if plan.get("rust_version") != version:
+              raise SystemExit("release plan does not match the requested Rust version")
+          if release_manifest.get("compression") != {
+              "format": "zstd",
+              "level": 22,
+              "arguments": ["--ultra", "-22", "-T2"],
+          }:
+              raise SystemExit("release does not use maximum zstd --ultra -22 compression")
+          if set(release_manifest.get("archives", {})) != set(plan["archives"]):
+              raise SystemExit("release manifest does not contain every planned archive")
+
+          assets_by_name = {}
+          for asset in assets:
+              name = asset.get("name")
+              if not isinstance(name, str) or name in assets_by_name:
+                  raise SystemExit(f"invalid or duplicate release asset: {name!r}")
+              if asset.get("state") != "uploaded":
+                  raise SystemExit(f"release asset is not uploaded: {name}")
+              assets_by_name[name] = asset
+
+          upstream = plan["upstream_manifest"]
+          local_assets = {
+              "manifest.json": Path("out/manifest.json"),
+              "manifest.json.sha256": Path("out/manifest.json.sha256"),
+              "SHA256SUMS": Path("out/SHA256SUMS"),
+              "SHA256SUMS.attestation.jsonl": Path("out/SHA256SUMS.attestation.jsonl"),
+              f"channel-rust-{version}.toml": Path(f"out/channel-rust-{version}.toml"),
+              f"channel-rust-{version}.toml.sha256": Path(
+                  f"out/channel-rust-{version}.toml.sha256"
+              ),
+              upstream["filename"]: Path("work") / upstream["filename"],
+              upstream["sha256_filename"]: Path("work") / upstream["sha256_filename"],
+              upstream["signature_filename"]: Path("work") / upstream["signature_filename"],
+          }
+          expected_names = set(local_assets)
+          expected_names.update(plan["archives"])
+          expected_names.update(f"{name}.sha256" for name in plan["archives"])
+          actual_names = set(assets_by_name)
+          if actual_names != expected_names:
+              missing = sorted(expected_names - actual_names)
+              unexpected = sorted(actual_names - expected_names)
+              raise SystemExit(f"release asset mismatch: missing={missing}, unexpected={unexpected}")
+
+          def verify_asset(name, digest, size):
+              asset = assets_by_name[name]
+              actual_digest = asset.get("digest")
+              expected_digest = f"sha256:{digest}"
+              if actual_digest != expected_digest:
+                  raise SystemExit(
+                      f"incorrect GitHub asset digest for {name}: "
+                      f"{actual_digest!r} != {expected_digest!r}"
+                  )
+              if asset.get("size") != size:
+                  raise SystemExit(
+                      f"incorrect GitHub asset size for {name}: "
+                      f"{asset.get('size')!r} != {size!r}"
+                  )
+
+          for name, metadata in release_manifest["archives"].items():
+              digest = metadata["sha256"]
+              verify_asset(name, digest, metadata["size"])
+              checksum = f"{digest}  {name}\n".encode("utf-8")
+              verify_asset(f"{name}.sha256", hashlib.sha256(checksum).hexdigest(), len(checksum))
+
+          for name, local_path in local_assets.items():
+              content = local_path.read_bytes()
+              verify_asset(name, hashlib.sha256(content).hexdigest(), len(content))
+
+          checksums = {}
+          for line in Path("out/SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              digest, separator, name = line.partition("  ")
+              if separator != "  " or name in checksums:
+                  raise SystemExit(f"invalid or duplicate SHA256SUMS entry: {line!r}")
+              checksums[name] = digest
+
+          expected_checksums = {
+              name: metadata["sha256"]
+              for name, metadata in release_manifest["archives"].items()
+          }
+          for name in ("manifest.json", f"channel-rust-{version}.toml", upstream["filename"]):
+              expected_checksums[name] = hashlib.sha256(local_assets[name].read_bytes()).hexdigest()
+          if checksums != expected_checksums:
+              raise SystemExit("SHA256SUMS does not exactly match the release archive digests")
+
+          print(
+              f"Validated {len(plan['archives'])} zstd -22 archives and "
+              f"all {len(assets_by_name)} release assets for Rust {version}"
+          )
+          PYTHON
+
+      - name: Publish complete immutable release
+        run: |
+          set -euo pipefail
+          python3 tools/github_release.py publish \
+            --repository "${GITHUB_REPOSITORY}" \
+            --release-id "${RELEASE_ID}"

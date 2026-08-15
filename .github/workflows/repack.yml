@@ -1,0 +1,27 @@
+name: repack-rust-manual
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable Rust version to redistribute, such as 1.97.1
+        required: true
+        type: string
+      max_parallel:
+        description: Maximum concurrent archive groups
+        required: true
+        default: 4
+        type: number
+
+jobs:
+  repack:
+    name: Redistribute Rust ${{ inputs.version }}
+    uses: ./.github/workflows/reusable-repack.yml
+    permissions:
+      contents: write
+      attestations: write
+      artifact-metadata: write
+      id-token: write
+    with:
+      version: ${{ inputs.version }}
+      max_parallel: ${{ inputs.max_parallel }}
