@@ -132,7 +132,7 @@ jobs:
     needs: discover
     if: ${{ needs.discover.outputs.count != '0' }}
     strategy:
-      fail-fast: false
+      fail-fast: true
       max-parallel: ${{ fromJSON(github.event.inputs.max_parallel) }}
       matrix:
         include: ${{ fromJSON(needs.discover.outputs.versions) }}
