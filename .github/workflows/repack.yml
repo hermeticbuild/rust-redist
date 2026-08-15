@@ -24,4 +24,4 @@ jobs:
       id-token: write
     with:
       version: ${{ inputs.version }}
-      max_parallel: ${{ inputs.max_parallel }}
+      max_parallel: ${{ fromJSON(github.event.inputs.max_parallel) }}

@@ -131,7 +131,7 @@ jobs:
     if: ${{ needs.discover.outputs.count != '0' }}
     strategy:
       fail-fast: false
-      max-parallel: ${{ inputs.max_parallel }}
+      max-parallel: ${{ fromJSON(github.event.inputs.max_parallel) }}
       matrix:
         include: ${{ fromJSON(needs.discover.outputs.versions) }}
     uses: ./.github/workflows/reusable-repack.yml
@@ -142,4 +142,4 @@ jobs:
       id-token: write
     with:
       version: ${{ matrix.version }}
-      max_parallel: ${{ inputs.component_parallel }}
+      max_parallel: ${{ fromJSON(github.event.inputs.component_parallel) }}
