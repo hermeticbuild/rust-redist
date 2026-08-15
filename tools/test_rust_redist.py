@@ -165,6 +165,26 @@ class ChecksumTests(unittest.TestCase):
             self.assertFalse(destination.exists())
             self.assertEqual(list(Path(temporary).iterdir()), [])
 
+    def test_download_encodes_unsafe_url_path_and_preserves_existing_escapes(self) -> None:
+        content = b"historical llvm-tools archive"
+
+        def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            Path(command[command.index("--output") + 1]).write_bytes(content)
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        signed_url = (
+            "https://static.rust-lang.org/dist/already%20encoded/"
+            f"llvm-tools-1.35.0 (3c235d560 2019-05-20)-{HOST}.tar.xz"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch.object(rust_redist.subprocess, "run", side_effect=run) as curl:
+                rust_redist.download(signed_url, Path(temporary) / "llvm-tools.tar.xz")
+        self.assertEqual(
+            curl.call_args.args[0][-1],
+            "https://static.rust-lang.org/dist/already%20encoded/"
+            f"llvm-tools-1.35.0%20%283c235d560%202019-05-20%29-{HOST}.tar.xz",
+        )
+
     def test_gpg_always_uses_explicit_home(self) -> None:
         with mock.patch.object(
             rust_redist.subprocess,
@@ -280,6 +300,46 @@ class TargetConfigurationTests(unittest.TestCase):
         self.assertEqual(filename, f"cargo-1.35.0-{HOST}.tar.zst")
         self.assertEqual(metadata["source_url"], target["xz_url"])
         self.assertEqual(metadata["source_sha256"], target["xz_hash"])
+
+    def test_historical_xz_components_are_normalized_to_rust_release(self) -> None:
+        for package, upstream_basename, output_basename in (
+            ("clippy-preview", f"clippy-0.0.212-{HOST}", f"clippy-1.35.0-{HOST}"),
+            ("rustfmt-preview", f"rustfmt-1.2.0-{HOST}", f"rustfmt-1.35.0-{HOST}"),
+            (
+                "llvm-tools-preview",
+                f"llvm-tools-1.35.0 (3c235d560 2019-05-20)-{HOST}",
+                f"llvm-tools-1.35.0-{HOST}",
+            ),
+        ):
+            with self.subTest(package=package):
+                manifest = tomllib.loads(fixture_manifest())
+                manifest["pkg"]["rust"]["version"] = "1.35.0 (fixture 2019-05-23)"
+                signed_url = (
+                    "https://static.rust-lang.org/dist/2019-05-23/"
+                    + upstream_basename
+                    + ".tar.xz"
+                )
+                signed_hash = digest(upstream_basename)
+                manifest["pkg"][package] = {
+                    "target": {
+                        HOST: {
+                            "available": True,
+                            "xz_url": signed_url,
+                            "xz_hash": signed_hash,
+                        }
+                    }
+                }
+                archive = rust_redist.archive_from_package(
+                    manifest,
+                    package,
+                    HOST,
+                    group=f"host-{HOST}",
+                )
+                assert archive is not None
+                filename, metadata = archive
+                self.assertEqual(filename, output_basename + ".tar.zst")
+                self.assertEqual(metadata["source_url"], signed_url)
+                self.assertEqual(metadata["source_sha256"], signed_hash)
 
     def test_configuration_rejects_path_traversal_identifiers(self) -> None:
         invalid = fixture_configuration()

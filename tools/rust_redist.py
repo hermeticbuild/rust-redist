@@ -141,6 +141,16 @@ def write_checksum(path: Path, digest: str) -> Path:
 
 def download(url: str, destination: Path, *, expected_sha256: str | None = None) -> str:
     validate_source_url(url, str(destination))
+    parsed_url = urllib.parse.urlsplit(url)
+    transport_url = urllib.parse.urlunsplit(
+        (
+            parsed_url.scheme,
+            parsed_url.netloc,
+            urllib.parse.quote(parsed_url.path, safe="/%"),
+            parsed_url.query,
+            parsed_url.fragment,
+        )
+    )
     if expected_sha256 is not None:
         validate_sha256(expected_sha256, url)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -172,7 +182,7 @@ def download(url: str, destination: Path, *, expected_sha256: str | None = None)
             "--output",
             str(temporary_path),
             "--",
-            url,
+            transport_url,
         ]
         try:
             result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -266,13 +276,11 @@ def archive_from_package(
     source_filename = source_basename(source_url)
     if not source_filename.endswith(source_extension):
         raise RedistError(f"expected a {source_extension} upstream archive for {description}")
-    filename = source_filename.removesuffix(source_extension) + ".tar.zst"
-    if source_extension == ".tar.gz" or package == "cargo":
-        rust_package = manifest.get("pkg", {}).get("rust", {})
-        release_version = validate_version(rust_package.get("version", "").split(" ", 1)[0])
-        archive_component = package.removesuffix("-preview")
-        target_suffix = "" if target == "*" else f"-{target}"
-        filename = f"{archive_component}-{release_version}{target_suffix}.tar.zst"
+    rust_package = manifest.get("pkg", {}).get("rust", {})
+    release_version = validate_version(rust_package.get("version", "").split(" ", 1)[0])
+    archive_component = package.removesuffix("-preview")
+    target_suffix = "" if target == "*" else f"-{target}"
+    filename = f"{archive_component}-{release_version}{target_suffix}.tar.zst"
     validate_archive_filename(filename)
     return filename, {
         "component": package,
