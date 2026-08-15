@@ -261,7 +261,10 @@ The scheduled workflow discovers the latest stable release from the official
 `rust-lang/rust` GitHub release metadata. The backfill workflow enumerates
 stable Rust releases in reverse semantic-version order, skips versions already
 published by `hermeticbuild/rust-redist`, and republishes the remaining
-versions newest first. Before publishing, the workflow compares numeric stable
+versions newest first. Backfill defaults to Rust 1.80.0 and newer, runs one
+Rust version at a time, and runs up to 16 archive groups concurrently. Each
+validated release is immediately published as a non-draft GitHub release.
+Before publishing, the workflow compares numeric stable
 Rust versions and explicitly sets GitHub's `make_latest=true` only when the new
 release is the newest published version. Older backfills use
 `make_latest=false`, so they cannot replace a newer release as the latest
