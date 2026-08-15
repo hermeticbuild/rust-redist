@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       min_version:
-        description: Oldest signed Rust v2-manifest release to include
+        description: Oldest Rust release to include, no earlier than 1.80.0
         required: true
-        default: 1.8.0
+        default: 1.80.0
         type: string
       max_versions:
         description: Maximum releases to select, from 1 through 256
@@ -16,12 +16,12 @@ on:
       max_parallel:
         description: Maximum Rust releases repacked concurrently
         required: true
-        default: 2
+        default: 1
         type: number
       component_parallel:
         description: Maximum concurrent archive groups per Rust release
         required: true
-        default: 4
+        default: 16
         type: number
 
 defaults:
@@ -67,6 +67,8 @@ jobs:
           max_versions = int(os.environ["MAX_VERSIONS"])
           version_parallel = int(os.environ["VERSION_PARALLEL"])
           component_parallel = int(os.environ["COMPONENT_PARALLEL"])
+          if minimum < (1, 80, 0):
+              raise SystemExit("min_version must be at least 1.80.0")
           if not 1 <= max_versions <= 256:
               raise SystemExit("max_versions must be between 1 and 256")
           if not 1 <= version_parallel <= 4:

@@ -82,4 +82,4 @@ jobs:
       id-token: write
     with:
       version: ${{ needs.detect.outputs.version }}
-      max_parallel: 4
+      max_parallel: 16

@@ -10,7 +10,7 @@ on:
       max_parallel:
         description: Maximum concurrent archive groups
         required: false
-        default: 4
+        default: 16
         type: number
 
 concurrency:
