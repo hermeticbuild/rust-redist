@@ -468,7 +468,7 @@ def create_plan(
         compiler_source = add_archive(source_archive_from_manifest(manifest, version, temporary_directory))
         assert compiler_source is not None
         source_filenames.append(compiler_source)
-        groups.append({"group": "sources", "archives": source_filenames})
+        groups.insert(0, {"group": "sources", "archives": source_filenames})
 
     plan = {
         "format_version": 1,

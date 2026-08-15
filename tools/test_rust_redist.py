@@ -377,7 +377,7 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(len(plan["archives"]), 7)
             self.assertEqual(
                 [group["group"] for group in plan["groups"]],
-                [f"host-{HOST}", "std-01", "sources"],
+                ["sources", f"host-{HOST}", "std-01"],
             )
             self.assertNotIn("host-aarch64-unknown-linux-gnu", str(plan["groups"]))
             provenance_filename = f"channel-rust-{VERSION}.upstream.toml"
@@ -398,11 +398,26 @@ class PlanTests(unittest.TestCase):
                 rust_redist.matrix(directory / "release-plan.json"),
                 {
                     "include": [
+                        {"group": "sources"},
                         {"group": f"host-{HOST}"},
                         {"group": "std-01"},
-                        {"group": "sources"},
                     ]
                 },
+            )
+
+    def test_sources_group_runs_first_without_reordering_other_groups(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            plan = self.create_fixture_plan(directory)
+            groups = plan["groups"]
+            self.assertEqual(groups[0]["group"], "sources")
+            self.assertEqual(
+                [group["group"] for group in groups[1:]],
+                [f"host-{HOST}", "std-01"],
+            )
+            self.assertEqual(
+                {filename for group in groups for filename in group["archives"]},
+                set(plan["archives"]),
             )
 
     def test_signed_compiler_source_hash_must_match_checksum(self) -> None:
