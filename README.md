@@ -257,6 +257,10 @@ and all checksums. Internal plan and group-manifest assets are removed before
 the single operation that publishes the draft release. Interrupted runs leave
 an unpublished draft and can resume safely.
 
+Do not publish a draft manually. Published releases and their tags are
+immutable, so an incomplete release cannot be repaired or recreated under the
+same tag.
+
 The scheduled workflow discovers the latest stable release from the official
 `rust-lang/rust` GitHub release metadata. The backfill workflow enumerates
 stable Rust releases in reverse semantic-version order, skips versions already
@@ -293,7 +297,8 @@ python3 tools/github_release.py publish \
 `create` prints only the numeric draft release ID. `upload`, `download`,
 `list`, and `delete` address draft releases by release ID because GitHub's
 release-by-tag endpoint does not return drafts. Asset listings retrieve every
-page, including releases with more than 100 assets. `upload` streams files
-directly through `gh api --input`, replaces interrupted uploads safely, and
+page, including releases with more than 100 assets, and deduplicate asset IDs
+repeated when concurrent uploads move pagination boundaries. `upload` streams
+files directly through `gh api --input`, replaces interrupted uploads safely, and
 retries transient failures and GitHub rate limits without exposing
 `GH_TOKEN` or `GITHUB_TOKEN`.

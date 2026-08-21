@@ -210,11 +210,28 @@ def release_assets(repository: str, release_id: int) -> list[dict[str, Any]]:
         f"repos/{repository}/releases/{release_id}/assets?per_page=100",
         "release asset listing",
     )
+    unique_assets: list[dict[str, Any]] = []
+    assets_by_id: dict[int, dict[str, Any]] = {}
+    asset_names: set[str] = set()
     for asset in assets:
-        if not isinstance(asset.get("name"), str):
+        name = asset.get("name")
+        if not isinstance(name, str):
             raise ReleaseError("GitHub release asset does not have a string name")
-        positive_identifier(asset.get("id"), "GitHub release asset ID")
-    return assets
+        asset_id = positive_identifier(asset.get("id"), "GitHub release asset ID")
+        previous = assets_by_id.get(asset_id)
+        if previous is not None:
+            if previous["name"] != name:
+                raise ReleaseError(
+                    f"GitHub release asset ID {asset_id} has multiple names: "
+                    f"{previous['name']!r} and {name!r}"
+                )
+            continue
+        if name in asset_names:
+            raise ReleaseError(f"GitHub release contains multiple assets named {name!r}")
+        assets_by_id[asset_id] = asset
+        asset_names.add(name)
+        unique_assets.append(asset)
+    return unique_assets
 
 
 def get_release(repository: str, release_id: int) -> dict[str, Any]:

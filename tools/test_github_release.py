@@ -149,6 +149,44 @@ class GitHubReleaseTests(unittest.TestCase):
         self.assertEqual(release_id, 91)
         sleep.assert_called_once()
 
+    def test_release_assets_deduplicates_asset_repeated_across_pages(self) -> None:
+        first = asset("first.tar.zst", b"first", asset_id=21)
+        second = asset("second.tar.zst", b"second", asset_id=22)
+        with mock.patch.object(
+            github_release.subprocess,
+            "run",
+            return_value=response([[first], [first, second]]),
+        ):
+            assets = github_release.release_assets("hermeticbuild/rust-redist", 12)
+
+        self.assertEqual(assets, [first, second])
+
+    def test_release_assets_rejects_same_name_with_distinct_ids(self) -> None:
+        first = asset("archive.tar.zst", b"first", asset_id=21)
+        second = asset("archive.tar.zst", b"second", asset_id=22)
+        with (
+            mock.patch.object(
+                github_release.subprocess,
+                "run",
+                return_value=response([[first], [second]]),
+            ),
+            self.assertRaisesRegex(github_release.ReleaseError, "multiple assets named"),
+        ):
+            github_release.release_assets("hermeticbuild/rust-redist", 12)
+
+    def test_release_assets_rejects_same_id_with_distinct_names(self) -> None:
+        first = asset("first.tar.zst", b"first", asset_id=21)
+        second = asset("second.tar.zst", b"second", asset_id=21)
+        with (
+            mock.patch.object(
+                github_release.subprocess,
+                "run",
+                return_value=response([[first], [second]]),
+            ),
+            self.assertRaisesRegex(github_release.ReleaseError, "asset ID 21 has multiple names"),
+        ):
+            github_release.release_assets("hermeticbuild/rust-redist", 12)
+
     def test_upload_lists_assets_once_for_multiple_files(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             first = Path(directory) / "rustc-1.97.1.tar.zst"
