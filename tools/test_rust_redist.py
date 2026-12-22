@@ -212,7 +212,7 @@ class TargetConfigurationTests(unittest.TestCase):
         configuration = rust_redist.load_target_configuration()
         self.assertEqual(len(configuration["execution_hosts"]), 6)
         self.assertEqual(len(configuration["host_components"]), 7)
-        self.assertEqual(len(configuration["stdlib_targets"]), 70)
+        self.assertEqual(len(configuration["stdlib_targets"]), 71)
         self.assertIn("llvm-tools-preview", configuration["host_components"])
         self.assertIn("rustc-dev", configuration["host_components"])
         self.assertIn("wasm32-wasip2", configuration["stdlib_targets"])

@@ -39,7 +39,7 @@ x86_64-apple-darwin
 aarch64-apple-darwin
 ```
 
-The 70 supported `rust-std` target triples also match
+The 71 supported `rust-std` target triples also match
 `rules_rs/rs/platforms/triples.bzl` exactly:
 
 ```text
@@ -61,6 +61,7 @@ loongarch64-unknown-linux-musl
 i686-pc-windows-gnu
 powerpc-unknown-linux-gnu
 powerpc64-unknown-linux-gnu
+powerpc64-unknown-linux-musl
 powerpc64le-unknown-linux-gnu
 powerpc64le-unknown-linux-musl
 riscv64gc-unknown-linux-gnu
